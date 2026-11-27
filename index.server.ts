@@ -21,8 +21,30 @@ export default function contribute(server: PluginServerContext) {
     command: baseCommand,
     acpOptions: { waitForInitialCommands: true },
     transformers: [{
-      discover(catalog) {
-        return { models, defaultModel: ultrafast, modes: catalog.modes, defaultMode: catalog.defaultMode };
+      async discover(catalog, context) {
+        const thinkingOptions = catalog.thinkingOptions ?? [];
+        const resolvedModels = [];
+        for (const model of models) {
+          if (model.id === ultrafast) {
+            resolvedModels.push({
+              ...model,
+              thinkingOptions: [...thinkingOptions],
+              ...(catalog.defaultThinkingOption
+                ? { defaultThinkingOptionId: catalog.defaultThinkingOption }
+                : {}),
+            });
+            continue;
+          }
+          await context.config.set("model", model.id);
+          const { thought_level } = await context.config.read();
+          const defaultThinking = typeof thought_level === "string" ? thought_level : undefined;
+          resolvedModels.push({
+            ...model,
+            thinkingOptions: defaultThinking ? [...thinkingOptions] : [],
+            ...(defaultThinking ? { defaultThinkingOptionId: defaultThinking } : {}),
+          });
+        }
+        return { ...catalog, models: resolvedModels, defaultModel: ultrafast };
       },
       config(state) {
         const speed = state.settings?.find(setting => setting.id === "speed");
