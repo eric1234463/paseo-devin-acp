@@ -1,0 +1,7 @@
+{
+  "id": "paseo-devin-ultrafast",
+  "requirements": {
+    "paseo": ">=0.17.6"
+  },
+  "name": "Devin CLI"
+}

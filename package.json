@@ -1,0 +1,20 @@
+{
+  "name": "paseo-devin-ultrafast",
+  "private": true,
+  "version": "0.0.0",
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "index.server.ts",
+    "server/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.17.6",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  }
+}
