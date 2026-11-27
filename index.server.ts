@@ -1,3 +1,4 @@
+import { wrapLaunchWithAcpShim } from "./server/acp-shim";
 import { createUsageSource } from "./server/usage";
 
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -5,6 +6,7 @@ import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 
 const swe = "swe-2-1-medium";
 const ultrafast = "swe-2-1-lightning";
+const baseCommand = ["devin", "acp", "--model", ultrafast] as const;
 const models = [
   { id: "fusion-claude-opus-5-5-medium-sidekick-swe-2-1-medium", label: "Fusion Opus + SWE-2.1" },
   { id: "fusion-gemini-4-neon-high-sidekick-swe-2-1-medium", label: "Fusion Neon + SWE-2.1" },
@@ -13,10 +15,11 @@ const models = [
 ];
 
 export default function contribute(server: PluginServerContext) {
-  server.registerProvider(runAcpProvider({
+  const provider = runAcpProvider({
     id: "devin-ultrafast",
     label: "Devin CLI",
-    command: ["devin", "acp", "--model", ultrafast],
+    command: baseCommand,
+    acpOptions: { waitForInitialCommands: true },
     transformers: [{
       discover(catalog) {
         return { models, defaultModel: ultrafast, modes: catalog.modes, defaultMode: catalog.defaultMode };
@@ -47,7 +50,22 @@ export default function contribute(server: PluginServerContext) {
         return "handled";
       },
     }],
-  }));
+  });
+
+  server.registerProvider({
+    ...provider,
+    connect(request) {
+      const target = request.launch ?? {
+        command: baseCommand[0],
+        args: baseCommand.slice(1),
+        env: {},
+      };
+      return provider.connect({
+        ...request,
+        launch: wrapLaunchWithAcpShim(target),
+      });
+    },
+  });
   server.registerUsageSource(createUsageSource());
 
   return () => {};

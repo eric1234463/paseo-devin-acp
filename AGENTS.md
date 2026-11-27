@@ -13,6 +13,9 @@ and a usage source showing the Devin account's daily/weekly quota in the compose
   `@getpaseo/plugin/server/acp`) with `command: ["devin", "acp", "--model", swe-2-1-lightning]`
   and the model transformers that map the two SWE speed entries onto Devin's native
   `model`/`speed` config.
+- `server/acp-shim.ts` — inline stdio shim (`wrapLaunchWithAcpShim`) delaying
+  `available_commands_update` until after `session/new` resolves so Paseo's ACP adapter
+  retains Devin's slash commands and skills.
 - `server/usage.ts` — `createUsageSource()`. Reads `~/.local/share/devin/credentials.toml`
   (or `$XDG_DATA_HOME/devin/credentials.toml`) and queries GetUserStatus for quota.
 - `paseo-plugin.json` — plugin manifest; requires Paseo `>=0.17.6`.
