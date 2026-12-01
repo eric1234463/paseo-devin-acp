@@ -1,4 +1,5 @@
 import { wrapLaunchWithAcpShim } from "./server/acp-shim";
+import { createElicitationBridge } from "./server/elicitation";
 import { createUsageSource } from "./server/usage";
 
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -76,16 +77,23 @@ export default function contribute(server: PluginServerContext) {
 
   server.registerProvider({
     ...provider,
-    connect(request) {
+    async connect(request) {
       const target = request.launch ?? {
         command: baseCommand[0],
         args: baseCommand.slice(1),
         env: {},
       };
-      return provider.connect({
-        ...request,
-        launch: wrapLaunchWithAcpShim(target),
-      });
+      const bridge = await createElicitationBridge();
+      try {
+        const connection = await provider.connect({
+          ...request,
+          launch: wrapLaunchWithAcpShim(target, bridge.socketPath),
+        });
+        return bridge.wrapConnection(connection);
+      } catch (error) {
+        await bridge.dispose();
+        throw error;
+      }
     },
   });
   server.registerUsageSource(createUsageSource());
