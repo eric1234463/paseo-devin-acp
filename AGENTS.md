@@ -42,3 +42,31 @@ with `devin models`.
 
 - TypeScript, zod for validation, no build step — Paseo loads the `.ts` directly.
 - Keep `files` in `package.json` in sync with what the plugin ships.
+
+## Pitfalls & Verification
+
+- **`session.subsession` negotiation & replay order**: `runAcpProvider` does not advertise
+  `"session.subsession"`. Whenever emitting child `session.opened` (`parentSessionId`),
+  gate on `request.capabilities.includes("session.subsession")`, include `"session.subsession"`
+  in `ProviderConnection.capabilities`, parent `session.opened.capabilities`, and child
+  `session.opened.capabilities` (for nested depth-2). During `session/load` replay,
+  `runAcpProvider` replays updates before emitting parent `session.opened`; buffer child
+  events until parent `session.opened` has been emitted, then flush before `session.ready`.
+- **Devin ACP quirks**:
+  - `initialize` must set `clientCapabilities._meta["cognition.ai/subagentSupport"] = true`
+    to receive full subagent thoughts/tools/messages.
+  - `usage_update` carries `cognition.ai/subagent_context.parentAgentId === "root"` for the
+    root session (pass through) and `<agentId>` for children (hold so child context does not
+    overwrite the parent context ring).
+  - `ACP_SHIM_SOURCE` is a TypeScript template literal run via `node -e`: never use unescaped
+    backticks, `${...}`, or literal `\n`, and keep IPC independent of `bypassElicitation`.
+- **Reloading safely**:
+  - Check `paseo plugin ls` (`DIRECTORY` column) before reloading — worktree edits are not
+    loaded until merged into the installed checkout (or reinstalled from the worktree).
+  - Never run `paseo plugin reload paseo-devin-ultrafast` from inside a `devin-ultrafast`
+    agent session; it terminates the caller's own provider connection mid-turn.
+- **Verify beyond `paseo plugin ls`**: Paseo's `PluginRuntime` closes a provider connection
+  on protocol violations without crashing the plugin process, so `paseo plugin ls` still shows
+  `running`. After any bridge/shim change, run `npm run typecheck`, reload, trigger a real
+  session open/resume, and check `~/.paseo/daemon.log` for `session.subsession` or
+  `Provider connection is closed` errors.
