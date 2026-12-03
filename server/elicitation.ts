@@ -303,11 +303,14 @@ function extractNativeSessionId(event: ProviderEvent): string | null {
  * subagent `session/update` IPC messages from `server/acp-shim.ts`, exposing questions
  * as Paseo `kind: "question"` prompts and subagents as native Paseo child sessions.
  */
-export async function createElicitationBridge(): Promise<{
+export async function createElicitationBridge(options?: {
+  supportsSubsession?: boolean;
+}): Promise<{
   socketPath: string;
   wrapConnection: (base: ProviderConnection) => ProviderConnection;
   dispose: () => Promise<void>;
 }> {
+  const supportsSubsession = options?.supportsSubsession ?? true;
   const socketPath = join(tmpdir(), `paseo-devin-${process.pid}-${randomUUID().slice(0, 8)}.sock`);
   const nativeToBoundary = new Map<string, string>();
   const socketToNative = new Map<Socket, string>();
@@ -318,7 +321,7 @@ export async function createElicitationBridge(): Promise<{
   const emit = (event: ProviderEvent) => {
     for (const listener of listeners) listener(event);
   };
-  const subagents = createSubagentTracker(emit);
+  const subagents = createSubagentTracker(emit, { supportsSubsession });
 
   const settlePending = (item: PendingElicitation, result: HostToShimMessage["result"]) => {
     if (item.settled) return;
@@ -490,11 +493,19 @@ export async function createElicitationBridge(): Promise<{
         }
       }
       emit(subagents.onBaseEvent(event));
+      if (event.type === "session.opened") {
+        subagents.flushPending(event.sessionId);
+      }
     });
+
+    const capabilities =
+      supportsSubsession && !base.capabilities.includes("session.subsession")
+        ? [...base.capabilities, "session.subsession"]
+        : base.capabilities;
 
     return {
       version: base.version,
-      capabilities: base.capabilities,
+      capabilities,
       onEvent(listener) {
         listeners.add(listener);
         return () => {

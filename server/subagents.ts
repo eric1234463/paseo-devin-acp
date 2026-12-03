@@ -66,6 +66,7 @@ type ParentState = {
   cwd: string;
   history: "replay" | "skip";
   opened: boolean;
+  bufferedEvents: ProviderEvent[];
   pendingSpawns: PendingSpawn[];
   spawnToChildSessionId: Map<string, string>;
   cachedSubagentItems: Map<string, CachedSubagentItem>;
@@ -83,6 +84,7 @@ export interface SubagentTracker {
   onSessionOpenFailed: (boundarySessionId: string) => void;
   onSessionCloseInput: (boundarySessionId: string) => void;
   onBaseEvent: (event: ProviderEvent) => ProviderEvent;
+  flushPending: (boundarySessionId: string) => void;
   onSpawnCall: (nativeSessionId: string | undefined, msg: SpawnCallMessage) => void;
   onSubagentUpdate: (nativeSessionId: string | undefined, update: Record<string, unknown>) => void;
   dispose: () => void;
@@ -138,7 +140,11 @@ function buildDevinSubagentDetail(args: {
  * into native Paseo child sessions (`restoration: "parent"`), timeline items, turns,
  * and `childSessionId` links on the parent's `run_subagent` tool cards.
  */
-export function createSubagentTracker(emit: (event: ProviderEvent) => void): SubagentTracker {
+export function createSubagentTracker(
+  emit: (event: ProviderEvent) => void,
+  options?: { supportsSubsession?: boolean },
+): SubagentTracker {
+  const supportsSubsession = options?.supportsSubsession ?? true;
   const parents = new Map<string, ParentState>();
   const nativeToBoundary = new Map<string, string>();
 
@@ -148,12 +154,21 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
     return boundaryId ? (parents.get(boundaryId) ?? null) : null;
   };
 
+  const emitForParent = (parent: ParentState, event: ProviderEvent) => {
+    if (!parent.opened) {
+      parent.bufferedEvents.push(event);
+      return;
+    }
+    emit(event);
+  };
+
   const emitChildToolCall = (
+    parent: ParentState,
     child: ChildState,
     item: SubagentToolCallItem,
     timestamp?: string,
   ) => {
-    emit({
+    emitForParent(parent, {
       type: "timeline.item",
       sessionId: child.sessionId,
       item,
@@ -161,7 +176,12 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
     });
   };
 
-  const terminalizeChildTools = (child: ChildState, outcome: TurnOutcome, timestamp?: string) => {
+  const terminalizeChildTools = (
+    parent: ParentState,
+    child: ChildState,
+    outcome: TurnOutcome,
+    timestamp?: string,
+  ) => {
     if (child.openToolCallIds.size === 0) return;
     const nextStatus: SubagentToolStatus = outcome === "failed" ? "failed" : "completed";
     for (const callId of [...child.openToolCallIds]) {
@@ -193,7 +213,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
               status: outcome,
               error: null,
             };
-      emit({
+      emitForParent(parent, {
         type: "timeline.item",
         sessionId: child.sessionId,
         item,
@@ -203,29 +223,30 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
   };
 
   const finishChildTurn = (
+    parent: ParentState,
     child: ChildState,
     outcome: TurnOutcome,
-    options?: { summary?: string; timestamp?: string },
+    turnOptions?: { summary?: string; timestamp?: string },
   ) => {
-    terminalizeChildTools(child, outcome, options?.timestamp);
+    terminalizeChildTools(parent, child, outcome, turnOptions?.timestamp);
     child.activeTextBlock = null;
-    const summary = options?.summary?.trim();
+    const summary = turnOptions?.summary?.trim();
     if (!child.turnHasAssistantMessage && summary) {
       child.turnHasAssistantMessage = true;
-      emit({
+      emitForParent(parent, {
         type: "timeline.item",
         sessionId: child.sessionId,
         item: {
           type: "assistant_message",
           id: `${child.sessionId}:assistant_message:${++child.itemSeq}`,
-          text: options!.summary!,
+          text: turnOptions!.summary!,
         },
-        ...(options?.timestamp ? { timestamp: options.timestamp } : {}),
+        ...(turnOptions?.timestamp ? { timestamp: turnOptions.timestamp } : {}),
       });
     }
     const turnId = child.activeTurnId ?? `${child.sessionId}:turn:${++child.turnSeq}`;
     child.activeTurnId = null;
-    emit({
+    emitForParent(parent, {
       type: "session.turn",
       sessionId: child.sessionId,
       turnId,
@@ -238,17 +259,20 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
     turnOutcome: TurnOutcome,
     error?: { message: string; code?: string; diagnostic?: string },
   ) => {
-    const orderedChildren = [...parent.children.values()].reverse();
-    for (const child of orderedChildren) {
-      if (child.activeTurnId !== null) {
-        finishChildTurn(child, turnOutcome);
+    if (parent.opened) {
+      const orderedChildren = [...parent.children.values()].reverse();
+      for (const child of orderedChildren) {
+        if (child.activeTurnId !== null) {
+          finishChildTurn(parent, child, turnOutcome);
+        }
+        emitForParent(parent, {
+          type: "session.closed",
+          sessionId: child.sessionId,
+          ...(error ? { error } : {}),
+        });
       }
-      emit({
-        type: "session.closed",
-        sessionId: child.sessionId,
-        ...(error ? { error } : {}),
-      });
     }
+    parent.bufferedEvents.length = 0;
     parent.children.clear();
     parent.pendingSpawns.length = 0;
     parent.spawnToChildSessionId.clear();
@@ -305,7 +329,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
       ownerSessionId: cached.ownerSessionId,
       item: updatedItem,
     });
-    emit({
+    emitForParent(parent, {
       type: "timeline.item",
       sessionId: cached.ownerSessionId,
       item: updatedItem,
@@ -362,12 +386,12 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
       bindSpawnToChild(parent, child.spawningToolCallId, child.sessionId);
     }
 
-    emit({
+    emitForParent(parent, {
       type: "session.opened",
       sessionId: child.sessionId,
       parentSessionId: child.parentSessionId,
       ...(child.spawningToolCallId ? { toolCallId: child.spawningToolCallId } : {}),
-      capabilities: [],
+      capabilities: supportsSubsession ? ["session.subsession"] : [],
       restoration: "parent",
       title: child.title,
       ...(child.description ? { description: child.description } : {}),
@@ -377,13 +401,13 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
     return child;
   };
 
-  const startChildTurn = (child: ChildState) => {
+  const startChildTurn = (parent: ParentState, child: ChildState) => {
     if (child.activeTurnId !== null) return;
     child.turnSeq += 1;
     child.activeTurnId = `${child.sessionId}:turn:${child.turnSeq}`;
     child.turnHasAssistantMessage = false;
     child.activeTextBlock = null;
-    emit({
+    emitForParent(parent, {
       type: "session.turn",
       sessionId: child.sessionId,
       turnId: child.activeTurnId,
@@ -503,7 +527,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
               id: child.activeTextBlock.id,
               text: child.activeTextBlock.text,
             };
-      emit({
+      emitForParent(parent, {
         type: "timeline.item",
         sessionId: child.sessionId,
         item,
@@ -517,7 +541,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
       if (!text || text === child.lastUserPrompt) return;
       child.activeTextBlock = null;
       child.lastUserPrompt = text;
-      emit({
+      emitForParent(parent, {
         type: "timeline.item",
         sessionId: child.sessionId,
         item: {
@@ -591,7 +615,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
       if (item.detail.type === "sub_agent" && !item.detail.childSessionId) {
         parent.cachedSubagentItems.set(toolCallId, { ownerSessionId: child.sessionId, item });
       }
-      emitChildToolCall(child, item, timestamp);
+      emitChildToolCall(parent, child, item, timestamp);
       return;
     }
 
@@ -615,7 +639,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
           },
         ];
       });
-      emit({
+      emitForParent(parent, {
         type: "timeline.item",
         sessionId: child.sessionId,
         item: {
@@ -647,6 +671,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
         cwd: input.config.cwd,
         history: input.history,
         opened: false,
+        bufferedEvents: [],
         pendingSpawns: [],
         spawnToChildSessionId: new Map(),
         cachedSubagentItems: new Map(),
@@ -691,6 +716,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
             cwd: event.cwd,
             history: "skip",
             opened: true,
+            bufferedEvents: [],
             pendingSpawns: [],
             spawnToChildSessionId: new Map(),
             cachedSubagentItems: new Map(),
@@ -700,6 +726,12 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
           if (nativeId) {
             nativeToBoundary.set(nativeId, event.sessionId);
           }
+        }
+        if (supportsSubsession && !event.capabilities.includes("session.subsession")) {
+          return {
+            ...event,
+            capabilities: [...event.capabilities, "session.subsession"],
+          };
         }
         return event;
       }
@@ -725,9 +757,9 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
           for (const child of parent.children.values()) {
             if (child.activeTurnId === null) continue;
             if (event.state === "canceled" || event.state === "failed") {
-              finishChildTurn(child, event.state);
+              finishChildTurn(parent, child, event.state);
             } else if (event.state === "completed" && !child.isBackground) {
-              finishChildTurn(child, "completed");
+              finishChildTurn(parent, child, "completed");
             }
           }
         }
@@ -749,13 +781,24 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
       return event;
     },
 
+    flushPending(boundarySessionId) {
+      const parent = parents.get(boundarySessionId);
+      if (!parent || !parent.opened || parent.bufferedEvents.length === 0) return;
+      const queued = parent.bufferedEvents.splice(0, parent.bufferedEvents.length);
+      for (const event of queued) {
+        emit(event);
+      }
+    },
+
     onSpawnCall(nativeSessionId, msg) {
+      if (!supportsSubsession) return;
       const parent = resolveParent(nativeSessionId);
       if (!parent || (parent.history === "skip" && !parent.opened)) return;
       recordSpawnCall(parent, msg.toolCallId, msg.rawInput, undefined);
     },
 
     onSubagentUpdate(nativeSessionId, update) {
+      if (!supportsSubsession) return;
       const parent = resolveParent(nativeSessionId);
       if (!parent || (parent.history === "skip" && !parent.opened)) return;
 
@@ -802,10 +845,10 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
         });
         child.isBackground = isBackground;
 
-        startChildTurn(child);
+        startChildTurn(parent, child);
         if (task && task !== child.lastUserPrompt) {
           child.lastUserPrompt = task;
-          emit({
+          emitForParent(parent, {
             type: "timeline.item",
             sessionId: child.sessionId,
             item: {
@@ -831,7 +874,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
         });
         const outcome: TurnOutcome = success ? "completed" : "failed";
         const summary = typeof completed.summary === "string" ? completed.summary : undefined;
-        finishChildTurn(child, outcome, { summary, timestamp });
+        finishChildTurn(parent, child, outcome, { summary, timestamp });
         return;
       }
 
@@ -841,7 +884,7 @@ export function createSubagentTracker(emit: (event: ProviderEvent) => void): Sub
 
       if (parentAgentId) {
         const child = ensureChild(parent, parentAgentId);
-        startChildTurn(child);
+        startChildTurn(parent, child);
         handleChildContextUpdate(parent, child, update, meta, timestamp);
       }
     },

@@ -84,7 +84,9 @@ export default function contribute(server: PluginServerContext) {
         args: baseCommand.slice(1),
         env: {},
       };
-      const bridge = await createElicitationBridge();
+      const bridge = await createElicitationBridge({
+        supportsSubsession: request.capabilities.includes("session.subsession"),
+      });
       try {
         const connection = await provider.connect({
           ...request,
