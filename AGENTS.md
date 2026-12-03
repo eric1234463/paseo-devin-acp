@@ -15,9 +15,14 @@ and a usage source showing the Devin account's daily/weekly quota in the compose
   `model`/`speed` config.
 - `server/acp-shim.ts` — inline stdio shim (`wrapLaunchWithAcpShim`) delaying
   `available_commands_update` until after `session/new` resolves, advertising
-  `clientCapabilities.elicitation.form`, and forwarding `elicitation/create` over IPC.
+  `clientCapabilities.elicitation.form` and `cognition.ai/subagentSupport`, and
+  forwarding `elicitation/create` and subagent `session/update` notifications over IPC.
 - `server/elicitation.ts` — `createElicitationBridge()`. Bridges `elicitation/create`
-  requests from `server/acp-shim.ts` to Paseo `kind: "question"` permission prompts.
+  requests from `server/acp-shim.ts` to Paseo `kind: "question"` permission prompts and
+  routes subagent IPC messages into `server/subagents.ts`.
+- `server/subagents.ts` — `subagentToolCalls` transformer (`run_subagent`/`read_subagent`
+  cards) and `createSubagentTracker()`, mapping Devin ACP subagent events into native
+  Paseo child sessions (`restoration: "parent"`) and timelines.
 - `server/usage.ts` — `createUsageSource()`. Reads `~/.local/share/devin/credentials.toml`
   (or `$XDG_DATA_HOME/devin/credentials.toml`) and queries GetUserStatus for quota.
 - `paseo-plugin.json` — plugin manifest; requires Paseo `>=0.17.6`.

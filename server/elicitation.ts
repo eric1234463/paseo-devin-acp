@@ -10,6 +10,7 @@ import type {
   ProviderEvent,
   ProviderInput,
 } from "@getpaseo/plugin/server/provider";
+import { createSubagentTracker } from "./subagents";
 
 type ElicitationSchemaOption = {
   const: string;
@@ -45,7 +46,9 @@ type ElicitationParams = {
 
 type ShimToHostMessage =
   | { type: "session_bound"; sessionId: string }
-  | { type: "elicit_request"; rpcId: string | number; params: ElicitationParams };
+  | { type: "elicit_request"; rpcId: string | number; params: ElicitationParams }
+  | { type: "subagent_spawn_call"; sessionId?: string; toolCallId?: string; rawInput?: unknown }
+  | { type: "subagent_update"; sessionId?: string; update: Record<string, unknown> };
 
 type HostToShimMessage = {
   type: "elicit_response";
@@ -296,9 +299,9 @@ function extractNativeSessionId(event: ProviderEvent): string | null {
 }
 
 /**
- * Hosts a per-connection Unix domain socket that receives `elicitation/create` requests
- * from `server/acp-shim.ts`, exposes them as Paseo `kind: "question"` permission prompts,
- * and returns the user's answers back to Devin CLI.
+ * Hosts a per-connection Unix domain socket that receives `elicitation/create` and
+ * subagent `session/update` IPC messages from `server/acp-shim.ts`, exposing questions
+ * as Paseo `kind: "question"` prompts and subagents as native Paseo child sessions.
  */
 export async function createElicitationBridge(): Promise<{
   socketPath: string;
@@ -315,6 +318,7 @@ export async function createElicitationBridge(): Promise<{
   const emit = (event: ProviderEvent) => {
     for (const listener of listeners) listener(event);
   };
+  const subagents = createSubagentTracker(emit);
 
   const settlePending = (item: PendingElicitation, result: HostToShimMessage["result"]) => {
     if (item.settled) return;
@@ -344,6 +348,24 @@ export async function createElicitationBridge(): Promise<{
     if (msg.type === "session_bound") {
       if (typeof msg.sessionId === "string" && msg.sessionId.length > 0) {
         socketToNative.set(socket, msg.sessionId);
+      }
+      return;
+    }
+    if (msg.type === "subagent_spawn_call") {
+      const nativeSessionId =
+        (typeof msg.sessionId === "string" && msg.sessionId.length > 0
+          ? msg.sessionId
+          : undefined) ?? socketToNative.get(socket);
+      subagents.onSpawnCall(nativeSessionId, msg);
+      return;
+    }
+    if (msg.type === "subagent_update") {
+      const nativeSessionId =
+        (typeof msg.sessionId === "string" && msg.sessionId.length > 0
+          ? msg.sessionId
+          : undefined) ?? socketToNative.get(socket);
+      if (msg.update && typeof msg.update === "object" && !Array.isArray(msg.update)) {
+        subagents.onSubagentUpdate(nativeSessionId, msg.update);
       }
       return;
     }
@@ -430,6 +452,7 @@ export async function createElicitationBridge(): Promise<{
   });
 
   const dispose = async () => {
+    subagents.dispose();
     for (const item of [...pending.values()]) {
       settlePending(item, { action: "cancel" });
     }
@@ -466,7 +489,7 @@ export async function createElicitationBridge(): Promise<{
           }
         }
       }
-      emit(event);
+      emit(subagents.onBaseEvent(event));
     });
 
     return {
@@ -485,8 +508,25 @@ export async function createElicitationBridge(): Promise<{
             settlePending(item, buildElicitationResponse(item.entries, input.response));
             return;
           }
-        } else if (input.type === "session.interrupt" || input.type === "session.close") {
+        } else if (input.type === "session.interrupt") {
           cancelSessionPending(input.sessionId);
+        } else if (input.type === "session.open") {
+          subagents.onSessionOpenInput(input);
+          try {
+            await base.send(input);
+          } catch (error) {
+            subagents.onSessionOpenFailed(input.sessionId);
+            throw error;
+          }
+          return;
+        } else if (input.type === "session.close") {
+          cancelSessionPending(input.sessionId);
+          try {
+            await base.send(input);
+          } finally {
+            subagents.onSessionCloseInput(input.sessionId);
+          }
+          return;
         }
         await base.send(input);
       },

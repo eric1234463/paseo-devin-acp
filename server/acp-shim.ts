@@ -9,6 +9,10 @@ import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
  * response). This shim holds `available_commands_update` for unconfirmed sessions and
  * flushes the latest snapshot ~25ms after `session/new` resolves so it arrives in a
  * subsequent read once `nativeSessionId` is registered.
+ *
+ * When an IPC socket is provided, it also advertises `elicitation.form` (unless the
+ * host already does) and `cognition.ai/subagentSupport`, forwarding `elicitation/create`
+ * and subagent `session/update` notifications to the plugin bridge.
  */
 export const ACP_SHIM_SOURCE = `"use strict";
 const { spawn } = require("node:child_process");
@@ -24,7 +28,8 @@ if (!executable) {
 }
 
 const env = { ...process.env };
-const elicitSock = env.PASEO_DEVIN_ELICIT_SOCK || "";
+const ipcSock = env.PASEO_DEVIN_IPC_SOCK || env.PASEO_DEVIN_ELICIT_SOCK || "";
+delete env.PASEO_DEVIN_IPC_SOCK;
 delete env.PASEO_DEVIN_ELICIT_SOCK;
 const origElectronRunAsNode = env.PASEO_DEVIN_ORIG_ELECTRON_RUN_AS_NODE;
 delete env.PASEO_DEVIN_ORIG_ELECTRON_RUN_AS_NODE;
@@ -48,7 +53,7 @@ const pendingNewSessions = new Set();
 const heldCommands = new Map();
 const flushTimers = new Map();
 const pendingElicitRpcIds = new Set();
-let bypassElicitation = !elicitSock;
+let bypassElicitation = !ipcSock;
 let ipcSocket = null;
 let ipcConnected = false;
 let ipcClosed = false;
@@ -70,8 +75,8 @@ function cancelPendingElicitations() {
 }
 
 function ensureIpcSocket() {
-  if (!elicitSock || ipcSocket || ipcClosed) return ipcSocket;
-  const socket = net.createConnection(elicitSock);
+  if (!ipcSock || ipcSocket || ipcClosed) return ipcSocket;
+  const socket = net.createConnection(ipcSock);
   ipcSocket = socket;
   socket.on("connect", () => {
     ipcConnected = true;
@@ -100,7 +105,7 @@ function ensureIpcSocket() {
 }
 
 function sendIpc(payload) {
-  if (bypassElicitation || !elicitSock || ipcClosed) return false;
+  if (!ipcSock || ipcClosed) return false;
   ensureIpcSocket();
   const frame = JSON.stringify(payload) + "\\n";
   if (ipcConnected && ipcSocket && !ipcSocket.destroyed && ipcSocket.writable) {
@@ -143,19 +148,30 @@ inbound.on("line", (line) => {
     const message = JSON.parse(line);
     if (message && message.method === "initialize" && message.id !== undefined) {
       const caps = message.params && message.params.clientCapabilities;
-      if ((caps && caps.elicitation) || !elicitSock) {
+      if (!ipcSock) {
         bypassElicitation = true;
       } else {
-        bypassElicitation = false;
+        bypassElicitation = Boolean(caps && caps.elicitation);
         ensureIpcSocket();
+        const existingMeta =
+          caps && caps._meta && typeof caps._meta === "object" && !Array.isArray(caps._meta)
+            ? caps._meta
+            : {};
+        const nextCaps = {
+          ...(caps && typeof caps === "object" ? caps : {}),
+          _meta: {
+            ...existingMeta,
+            "cognition.ai/subagentSupport": true,
+          },
+        };
+        if (!bypassElicitation) {
+          nextCaps.elicitation = { form: {} };
+        }
         outLine = JSON.stringify({
           ...message,
           params: {
             ...(message.params || {}),
-            clientCapabilities: {
-              ...(caps || {}),
-              elicitation: { form: {} },
-            },
+            clientCapabilities: nextCaps,
           },
         });
       }
@@ -193,10 +209,44 @@ outbound.on("line", (line) => {
       hold = true;
     } else if (message && message.method === "session/update") {
       const sessionId = message.params && message.params.sessionId;
-      const kind =
-        message.params &&
-        message.params.update &&
-        message.params.update.sessionUpdate;
+      const update = message.params && message.params.update;
+      const kind = update && update.sessionUpdate;
+      const meta =
+        update && update._meta && typeof update._meta === "object" && !Array.isArray(update._meta)
+          ? update._meta
+          : null;
+      const subCtx = meta && meta["cognition.ai/subagent_context"];
+      const subCtxParent =
+        subCtx && typeof subCtx === "object" && !Array.isArray(subCtx)
+          ? subCtx.parentAgentId
+          : undefined;
+      const isChildContext =
+        typeof subCtxParent === "string" && subCtxParent.length > 0 && subCtxParent !== "root";
+      if (
+        ipcSock &&
+        meta &&
+        (meta["cognition.ai/subagent_started"] != null ||
+          meta["cognition.ai/subagent_completed"] != null ||
+          meta["cognition.ai/subagent_paused"] != null ||
+          isChildContext)
+      ) {
+        if (kind !== "usage_update") {
+          sendIpc({ type: "subagent_update", sessionId, update });
+        }
+        hold = true;
+      } else if (
+        ipcSock &&
+        kind === "tool_call" &&
+        meta &&
+        meta["cognition.ai/inferenceToolName"] === "run_subagent"
+      ) {
+        sendIpc({
+          type: "subagent_spawn_call",
+          sessionId,
+          toolCallId: update.toolCallId,
+          rawInput: update.rawInput,
+        });
+      }
       if (typeof sessionId === "string" && kind === "available_commands_update") {
         if (!confirmedSessions.has(sessionId)) {
           heldCommands.set(sessionId, line);
@@ -260,16 +310,17 @@ for (const sig of ["SIGTERM", "SIGINT"]) {
  */
 export function wrapLaunchWithAcpShim(
   launch: ProviderLaunch,
-  elicitSocketPath?: string,
+  ipcSocketPath?: string,
 ): ProviderLaunch {
   const env: Record<string, string> = {
     ...launch.env,
     ELECTRON_RUN_AS_NODE: "1",
   };
-  if (elicitSocketPath) {
-    env.PASEO_DEVIN_ELICIT_SOCK = elicitSocketPath;
+  delete env.PASEO_DEVIN_ELICIT_SOCK;
+  if (ipcSocketPath) {
+    env.PASEO_DEVIN_IPC_SOCK = ipcSocketPath;
   } else {
-    delete env.PASEO_DEVIN_ELICIT_SOCK;
+    delete env.PASEO_DEVIN_IPC_SOCK;
   }
   if (launch.env.ELECTRON_RUN_AS_NODE !== undefined) {
     env.PASEO_DEVIN_ORIG_ELECTRON_RUN_AS_NODE = launch.env.ELECTRON_RUN_AS_NODE;

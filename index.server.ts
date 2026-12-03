@@ -1,5 +1,6 @@
 import { wrapLaunchWithAcpShim } from "./server/acp-shim";
 import { createElicitationBridge } from "./server/elicitation";
+import { subagentToolCalls } from "./server/subagents";
 import { createUsageSource } from "./server/usage";
 
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -21,7 +22,7 @@ export default function contribute(server: PluginServerContext) {
     label: "Devin CLI",
     command: baseCommand,
     acpOptions: { waitForInitialCommands: true },
-    transformers: [{
+    transformers: [subagentToolCalls, {
       async discover(catalog, context) {
         const thinkingOptions = catalog.thinkingOptions ?? [];
         const resolvedModels = [];
