@@ -3,8 +3,8 @@
 ## What this is
 
 A Paseo plugin (`paseo-devin-ultrafast`, provider ID `devin-ultrafast`) that exposes the
-signed-in Devin CLI as an ACP provider inside Paseo. It offers four model entries —
-Fusion Opus + SWE-2.1, Fusion Neon + SWE-2.1, SWE-2.1, and SWE-2.1 Ultrafast (default) —
+signed-in Devin CLI as an ACP provider inside Paseo. It offers five model entries —
+Fusion Opus + SWE-2.1, Fusion Neon + SWE-2.1, Fusion Astra 6.3 + SWE-2.1, SWE-2.1, and SWE-2.1 Ultrafast (default) —
 and a usage source showing the Devin account's daily/weekly quota in the composer context ring.
 
 ## Layout

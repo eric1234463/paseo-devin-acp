@@ -12,6 +12,7 @@ const baseCommand = ["devin", "acp", "--model", ultrafast] as const;
 const models = [
   { id: "fusion-claude-opus-5-5-medium-sidekick-swe-2-1-medium", label: "Fusion Opus + SWE-2.1" },
   { id: "fusion-gemini-4-neon-high-sidekick-swe-2-1-medium", label: "Fusion Neon + SWE-2.1" },
+  { id: "fusion-gpt-6-3-astra-high-sidekick-swe-2-1-medium", label: "Fusion Astra 6.3 + SWE-2.1" },
   { id: swe, label: "SWE-2.1" },
   { id: ultrafast, label: "SWE-2.1 Ultrafast" },
 ];

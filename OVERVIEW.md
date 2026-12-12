@@ -1,7 +1,8 @@
 # Devin CLI
 
 A local Devin ACP provider for Paseo. Choose **Fusion Opus + SWE-2.1**,
-**Fusion Neon + SWE-2.1**, **SWE-2.1**, or **SWE-2.1 Ultrafast** (default).
+**Fusion Neon + SWE-2.1**, **Fusion Astra 6.3 + SWE-2.1**, **SWE-2.1**, or
+**SWE-2.1 Ultrafast** (default).
 The two SWE entries select standard and ultrafast speed respectively.
 The composer's thinking control picks the effort level (Low through Max),
 which combines with speed — e.g. ultrafast + High is `swe-2-1-high-lightning`.
